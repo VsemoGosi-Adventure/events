@@ -1,7 +1,7 @@
 -- name: GetNearbyEvents :many
 SELECT 
     e.id, e.location_id, e.title, e.description, e.starts_at, e.ends_at, e.max_participants, e.status, e.is_crawled, e.external_url, e.created_at, e.updated_at,
-    l.id AS loc_id, l.name AS loc_name, l.address AS loc_address, 
+    l.id AS loc_id, l.name AS loc_name, l.address AS loc_address, e.tags,
     ST_Y(l.coordinates::geometry)::float8 AS loc_lat,
     ST_X(l.coordinates::geometry)::float8 AS loc_lng,
     ST_Distance(l.coordinates, ST_MakePoint(@user_lng::float8, @user_lat::float8)::geography)::float8 AS distance_meters,
@@ -20,7 +20,7 @@ LIMIT @limit_val::int OFFSET @offset_val::int;
 -- name: GetEventByID :one
 SELECT 
     e.id, e.location_id, e.title, e.description, e.starts_at, e.ends_at, e.max_participants, e.status, e.is_crawled, e.external_url, e.created_at, e.updated_at,
-    l.id AS loc_id, l.name AS loc_name, l.address AS loc_address, 
+    l.id AS loc_id, l.name AS loc_name, l.address AS loc_address, e.tags,
     COALESCE(ST_Y(l.coordinates::geometry), 0)::float8 AS loc_lat,
     COALESCE(ST_X(l.coordinates::geometry), 0)::float8 AS loc_lng,
     (l.coordinates IS NOT NULL)::boolean AS has_coordinates,
@@ -35,7 +35,7 @@ GROUP BY e.id, l.id;
 -- name: GetMyEvents :many
 SELECT 
     e.id, e.location_id, e.title, e.description, e.starts_at, e.ends_at, e.max_participants, e.status, e.is_crawled, e.external_url, e.created_at, e.updated_at,
-    l.id AS loc_id, l.name AS loc_name, l.address AS loc_address, 
+    l.id AS loc_id, l.name AS loc_name, l.address AS loc_address, e.tags,
     COALESCE(ST_Y(l.coordinates::geometry), 0)::float8 AS loc_lat,
     COALESCE(ST_X(l.coordinates::geometry), 0)::float8 AS loc_lng,
     (l.coordinates IS NOT NULL)::boolean AS has_coordinates,
@@ -46,10 +46,12 @@ JOIN events.locations l ON e.location_id = l.id
 LEFT JOIN events.event_participants ep_all ON e.id = ep_all.event_id AND ep_all.status = 'joined'
 WHERE ep.user_id = @user_id::uuid 
   AND ep.status = 'joined'
-  AND e.status = 'active'
 GROUP BY e.id, l.id
 ORDER BY e.starts_at ASC
 LIMIT @limit_val::int OFFSET @offset_val::int;
+
+-- name: LockEvent :one
+SELECT id FROM events.events WHERE id = $1 FOR UPDATE;
 
 
 -- name: UpsertParticipant :exec

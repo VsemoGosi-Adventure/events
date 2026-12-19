@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -45,12 +46,12 @@ func (h *EventHandler) RegisterRoutes(router *gin.Engine) {
 		api.GET("/nearby", h.GetNearby)
 		api.GET("/:id", middleware.AuthOptional(), h.GetByID)
 		api.GET("/pings/nearby", h.GetNearbyPings)
-		api.GET("/:id/participants", h.GetParticipants)
 
 		protected := api.Group("")
 		protected.Use(middleware.AuthRequired())
 		{
 			protected.GET("/my", h.GetMyEvents)
+			protected.GET("/:id/participants", h.GetParticipants)
 			protected.POST("/:id/join", h.JoinEvent)
 			protected.POST("/:id/leave", h.LeaveEvent)
 			protected.POST("/:id/ping", h.CreatePing)
@@ -270,6 +271,11 @@ func (h *EventHandler) CreatePing(c *gin.Context) {
 		return
 	}
 
+	req.Message = strings.TrimSpace(req.Message)
+	if req.Message == "" {
+		c.JSON(http.StatusBadRequest, dto.ErrorResponse{Error: "ping message is empty"})
+		return
+	}
 	ping, err := h.service.CreatePing(c.Request.Context(), eventID, userID, req)
 	if err != nil {
 		h.handleError(c, err)
