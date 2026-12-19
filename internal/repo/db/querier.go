@@ -11,7 +11,9 @@ import (
 )
 
 type Querier interface {
+	AckFinishedEvent(ctx context.Context, eventID pgtype.UUID) error
 	CreatePing(ctx context.Context, arg CreatePingParams) (EventsPing, error)
+	FinishExpiredEvents(ctx context.Context) error
 	GetEventByID(ctx context.Context, eventID pgtype.UUID) (GetEventByIDRow, error)
 	GetMyEvents(ctx context.Context, arg GetMyEventsParams) ([]GetMyEventsRow, error)
 	GetNearbyEvents(ctx context.Context, arg GetNearbyEventsParams) ([]GetNearbyEventsRow, error)
@@ -20,6 +22,8 @@ type Querier interface {
 	LeaveParticipant(ctx context.Context, arg LeaveParticipantParams) error
 	ListEventParticipants(ctx context.Context, eventID pgtype.UUID) ([]EventsEventParticipant, error)
 	LockEvent(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error)
+	NextFinishedEvent(ctx context.Context) (pgtype.UUID, error)
+	QueueEventReminders(ctx context.Context) error
 	UpsertParticipant(ctx context.Context, arg UpsertParticipantParams) error
 }
 

@@ -8,6 +8,13 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type EventsCategoryJob struct {
+	EventID     pgtype.UUID        `json:"event_id"`
+	InputKey    string             `json:"input_key"`
+	AvailableAt pgtype.Timestamptz `json:"available_at"`
+	LeaseToken  pgtype.UUID        `json:"lease_token"`
+}
+
 type EventsCheckIn struct {
 	ID             pgtype.UUID        `json:"id"`
 	EventID        pgtype.UUID        `json:"event_id"`
@@ -45,10 +52,20 @@ type EventsEventParticipant struct {
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
+type EventsEventReminder struct {
+	EventID pgtype.UUID `json:"event_id"`
+	UserID  pgtype.UUID `json:"user_id"`
+}
+
 type EventsEventTag struct {
 	EventID    pgtype.UUID        `json:"event_id"`
 	InterestID int32              `json:"interest_id"`
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+}
+
+type EventsFinishedOutbox struct {
+	EventID  pgtype.UUID        `json:"event_id"`
+	QueuedAt pgtype.Timestamptz `json:"queued_at"`
 }
 
 type EventsLocation struct {
@@ -60,6 +77,11 @@ type EventsLocation struct {
 	ExternalSourceID pgtype.Text        `json:"external_source_id"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
+type EventsNewTimepadNotification struct {
+	EventID     pgtype.UUID        `json:"event_id"`
+	AvailableAt pgtype.Timestamptz `json:"available_at"`
 }
 
 type EventsNotificationOutbox struct {

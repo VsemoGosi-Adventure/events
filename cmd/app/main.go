@@ -6,6 +6,7 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
@@ -18,7 +19,6 @@ import (
 	"github.com/VsemoGosi-Adventure/events/internal/storage"
 	"github.com/VsemoGosi-Adventure/events/internal/storage/postgres"
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 	"github.com/segmentio/kafka-go"
 )
 
@@ -32,6 +32,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if len(os.Args) > 1 && os.Args[1] == "classify-timepad" {
+		if err := runCategoryWorker(ctx, cfg); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 
 	pool, err := postgres.NewPostgresPool(ctx, cfg.PostgresConfig)
 	if err != nil {
@@ -44,13 +50,25 @@ func main() {
 			log.Println("Error of close database connection", err)
 		}
 	}()
-	var recipients func(context.Context, float64, float64, int) ([]uuid.UUID, error)
+	lifecycleWriter := &kafka.Writer{
+		Addr: kafka.TCP(cfg.ConsumerConfig.Brokers...), Topic: "event.finished",
+		Balancer: &kafka.Hash{}, RequiredAcks: kafka.RequireAll, AllowAutoTopicCreation: true,
+	}
+	defer lifecycleWriter.Close()
+	go runEventLifecycle(ctx, db, lifecycleWriter)
+	var recipients service.RecipientLookup
 	if cfg.NotificationTopic != "" {
+		if cfg.TimepadNotificationRadius < 100 || cfg.TimepadNotificationRadius > 10000 {
+			log.Fatal("TIMEPAD_NOTIFICATION_RADIUS_METERS must be between 100 and 10000")
+		}
 		recipients = service.NearbyRecipients(&http.Client{Timeout: 4 * time.Second}, cfg.PersonalURL)
+		db.EnableNewTimepadNotifications()
 		writer := &kafka.Writer{Addr: kafka.TCP(cfg.ConsumerConfig.Brokers...), Topic: cfg.NotificationTopic,
 			Balancer: &kafka.Hash{}, RequiredAcks: kafka.RequireAll}
 		defer writer.Close()
 		go runNotificationOutbox(ctx, db, writer)
+		go runEventReminders(ctx, db)
+		go runTimepadNotifications(ctx, db, cfg.TimepadNotificationRadius, recipients)
 	}
 	eventService := service.NewEventService(db, recipients)
 	eventHandler := v1.NewEventHandler(eventService)
@@ -112,6 +130,21 @@ func runNotificationOutbox(ctx context.Context, db *storage.Storage, writer *kaf
 					break
 				}
 			}
+		}
+	}
+}
+
+func runEventReminders(ctx context.Context, store *storage.Storage) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		if err := store.Queries.QueueEventReminders(ctx); err != nil && ctx.Err() == nil {
+			slog.Error("enqueue event reminders", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
 	}
 }

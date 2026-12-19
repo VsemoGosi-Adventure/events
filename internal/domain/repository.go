@@ -7,12 +7,16 @@ import (
 )
 
 type GeoFilter struct {
-	UserLat      float64
-	UserLng      float64
-	RadiusMeters int
-	TagIDs       []int
-	Limit        int
-	Offset       int
+	UserLat         float64
+	UserLng         float64
+	RadiusMeters    int
+	TagIDs          []int
+	Categories      []string
+	Interests       []string
+	FilterInterests []string
+	SortByTime      bool
+	Limit           int
+	Offset          int
 }
 
 type GeoItem struct {

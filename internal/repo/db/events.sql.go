@@ -11,6 +11,15 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const ackFinishedEvent = `-- name: AckFinishedEvent :exec
+DELETE FROM events.finished_outbox WHERE event_id = $1
+`
+
+func (q *Queries) AckFinishedEvent(ctx context.Context, eventID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, ackFinishedEvent, eventID)
+	return err
+}
+
 const createPing = `-- name: CreatePing :one
 INSERT INTO events.pings (id, event_id, author_id, message, radius_meters, expires_at, created_at)
 VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3::text, $4::int, $5::timestamptz, NOW())
@@ -44,6 +53,27 @@ func (q *Queries) CreatePing(ctx context.Context, arg CreatePingParams) (EventsP
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const finishExpiredEvents = `-- name: FinishExpiredEvents :exec
+WITH expired AS (
+    SELECT id FROM events.events
+    WHERE status = 'active' AND COALESCE(ends_at, starts_at + INTERVAL '12 hours') <= NOW()
+    ORDER BY COALESCE(ends_at, starts_at + INTERVAL '12 hours'), id
+    LIMIT 250 FOR UPDATE SKIP LOCKED
+), finished AS (
+    UPDATE events.events e SET status = 'finished', updated_at = NOW()
+    FROM expired WHERE e.id = expired.id
+    RETURNING e.id
+)
+INSERT INTO events.finished_outbox (event_id)
+SELECT id FROM finished
+ON CONFLICT DO NOTHING
+`
+
+func (q *Queries) FinishExpiredEvents(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, finishExpiredEvents)
+	return err
 }
 
 const getEventByID = `-- name: GetEventByID :one
@@ -208,24 +238,41 @@ SELECT
     ST_Y(l.coordinates::geometry)::float8 AS loc_lat,
     ST_X(l.coordinates::geometry)::float8 AS loc_lng,
     ST_Distance(l.coordinates, ST_MakePoint($1::float8, $2::float8)::geography)::float8 AS distance_meters,
-    COALESCE(COUNT(DISTINCT ep.id) FILTER (WHERE ep.status = 'joined'), 0)::int AS current_members
+    COALESCE(COUNT(DISTINCT ep.id) FILTER (WHERE ep.status = 'joined'), 0)::int AS current_members,
+    cardinality(ARRAY(
+        SELECT unnest(e.tags) INTERSECT SELECT unnest($3::text[])
+    ))::int AS interest_matches
 FROM events.events e
 JOIN events.locations l ON e.location_id = l.id
 LEFT JOIN events.event_participants ep ON e.id = ep.event_id AND ep.status = 'joined'
 WHERE e.status = 'active'
-  AND e.starts_at >= NOW() - INTERVAL '2 hours'
-  AND ST_DWithin(l.coordinates, ST_MakePoint($1::float8, $2::float8)::geography, $3::float8)
+  AND COALESCE(e.ends_at, e.starts_at + INTERVAL '12 hours') > NOW()
+  AND ST_DWithin(l.coordinates, ST_MakePoint($1::float8, $2::float8)::geography, $4::float8)
+  AND (cardinality($5::text[]) = 0 OR e.tags && $5::text[])
+  AND (
+      cardinality($6::text[]) = 0
+      OR e.tags && $6::text[]
+      OR ($7::boolean AND NOT EXISTS (
+          SELECT 1 FROM unnest(e.tags) AS tag WHERE tag LIKE 'category:%'
+      ))
+  )
 GROUP BY e.id, l.id
-ORDER BY distance_meters ASC
-LIMIT $5::int OFFSET $4::int
+ORDER BY CASE WHEN $8::boolean THEN e.starts_at END ASC,
+    interest_matches DESC, distance_meters ASC, e.starts_at ASC, e.id ASC
+LIMIT $10::int OFFSET $9::int
 `
 
 type GetNearbyEventsParams struct {
-	UserLng      float64 `json:"user_lng"`
-	UserLat      float64 `json:"user_lat"`
-	RadiusMeters float64 `json:"radius_meters"`
-	OffsetVal    int32   `json:"offset_val"`
-	LimitVal     int32   `json:"limit_val"`
+	UserLng              float64  `json:"user_lng"`
+	UserLat              float64  `json:"user_lat"`
+	InterestTags         []string `json:"interest_tags"`
+	RadiusMeters         float64  `json:"radius_meters"`
+	FilterInterestTags   []string `json:"filter_interest_tags"`
+	CategoryTags         []string `json:"category_tags"`
+	IncludeUncategorized bool     `json:"include_uncategorized"`
+	SortByTime           bool     `json:"sort_by_time"`
+	OffsetVal            int32    `json:"offset_val"`
+	LimitVal             int32    `json:"limit_val"`
 }
 
 type GetNearbyEventsRow struct {
@@ -249,13 +296,19 @@ type GetNearbyEventsRow struct {
 	LocLng          float64            `json:"loc_lng"`
 	DistanceMeters  float64            `json:"distance_meters"`
 	CurrentMembers  int32              `json:"current_members"`
+	InterestMatches int32              `json:"interest_matches"`
 }
 
 func (q *Queries) GetNearbyEvents(ctx context.Context, arg GetNearbyEventsParams) ([]GetNearbyEventsRow, error) {
 	rows, err := q.db.Query(ctx, getNearbyEvents,
 		arg.UserLng,
 		arg.UserLat,
+		arg.InterestTags,
 		arg.RadiusMeters,
+		arg.FilterInterestTags,
+		arg.CategoryTags,
+		arg.IncludeUncategorized,
+		arg.SortByTime,
 		arg.OffsetVal,
 		arg.LimitVal,
 	)
@@ -287,6 +340,7 @@ func (q *Queries) GetNearbyEvents(ctx context.Context, arg GetNearbyEventsParams
 			&i.LocLng,
 			&i.DistanceMeters,
 			&i.CurrentMembers,
+			&i.InterestMatches,
 		); err != nil {
 			return nil, err
 		}
@@ -309,6 +363,8 @@ FROM events.pings p
 JOIN events.events e ON p.event_id = e.id
 JOIN events.locations l ON e.location_id = l.id
 WHERE p.expires_at > NOW()
+  AND e.status = 'active'
+  AND COALESCE(e.ends_at, e.starts_at + INTERVAL '12 hours') > NOW()
   AND ST_DWithin(l.coordinates, ST_MakePoint($1::float8, $2::float8)::geography, p.radius_meters::float8)
 ORDER BY p.created_at DESC
 LIMIT $4::int OFFSET $3::int
@@ -447,6 +503,18 @@ func (q *Queries) LockEvent(ctx context.Context, id pgtype.UUID) (pgtype.UUID, e
 	var id_2 pgtype.UUID
 	err := row.Scan(&id_2)
 	return id_2, err
+}
+
+const nextFinishedEvent = `-- name: NextFinishedEvent :one
+SELECT event_id FROM events.finished_outbox
+ORDER BY queued_at, event_id LIMIT 1 FOR UPDATE SKIP LOCKED
+`
+
+func (q *Queries) NextFinishedEvent(ctx context.Context) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, nextFinishedEvent)
+	var event_id pgtype.UUID
+	err := row.Scan(&event_id)
+	return event_id, err
 }
 
 const upsertParticipant = `-- name: UpsertParticipant :exec

@@ -22,10 +22,13 @@ type ConsumerConfig struct {
 }
 
 type Config struct {
-	PostgresConfig    PostgresConfig
-	ConsumerConfig    ConsumerConfig
-	NotificationTopic string `env:"NOTIFICATION_TOPIC"`
-	PersonalURL       string `env:"PERSONAL_URL" envDefault:"http://personal:8080"`
+	PostgresConfig            PostgresConfig
+	ConsumerConfig            ConsumerConfig
+	NotificationTopic         string `env:"NOTIFICATION_TOPIC"`
+	PersonalURL               string `env:"PERSONAL_URL" envDefault:"http://personal:8080"`
+	CategoryURL               string `env:"CATEGORY_MODEL_URL"`
+	CategoryModel             string `env:"CATEGORY_MODEL" envDefault:"qwen2.5-0.5b-instruct"`
+	TimepadNotificationRadius int    `env:"TIMEPAD_NOTIFICATION_RADIUS_METERS" envDefault:"3000"`
 }
 
 func NewConfig() (*Config, error) {
