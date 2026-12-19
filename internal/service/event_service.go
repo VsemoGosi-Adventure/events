@@ -2,6 +2,10 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"math"
+	"strings"
 	"time"
 
 	"github.com/VsemoGosi-Adventure/events/internal/domain"
@@ -9,15 +13,17 @@ import (
 	"github.com/VsemoGosi-Adventure/events/internal/repo/db"
 	"github.com/VsemoGosi-Adventure/events/internal/storage"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type EventService struct {
-	storage *storage.Storage
+	storage          *storage.Storage
+	nearbyRecipients func(context.Context, float64, float64, int) ([]uuid.UUID, error)
 }
 
-func NewEventService(s *storage.Storage) *EventService {
-	return &EventService{storage: s}
+func NewEventService(s *storage.Storage, recipients func(context.Context, float64, float64, int) ([]uuid.UUID, error)) *EventService {
+	return &EventService{storage: s, nearbyRecipients: recipients}
 }
 
 func (s *EventService) GetNearbyEvents(ctx context.Context, filter domain.GeoFilter) ([]dto.GeoEventItemResponse, error) {
@@ -47,7 +53,9 @@ func (s *EventService) GetNearbyEvents(ctx context.Context, filter domain.GeoFil
 
 	items := make([]dto.GeoEventItemResponse, 0, len(rows))
 	for _, r := range rows {
+		lat, lng := approximate(r.LocLat), approximate(r.LocLng)
 		items = append(items, dto.GeoEventItemResponse{
+			Status:          r.Status,
 			ID:              uuid.UUID(r.ID.Bytes),
 			Title:           r.Title,
 			Description:     pgTextToPtr(r.Description),
@@ -57,9 +65,10 @@ func (s *EventService) GetNearbyEvents(ctx context.Context, filter domain.GeoFil
 			DistanceMeters:  int(r.DistanceMeters),
 			CurrentMembers:  int(r.CurrentMembers),
 			LocationName:    r.LocName,
-			Address:         r.LocAddress,
-			Latitude:        &r.LocLat,
-			Longitude:       &r.LocLng,
+			Latitude:        &lat,
+			Longitude:       &lng,
+			Tags:            r.Tags,
+			Category:        category(r.Tags),
 		})
 	}
 
@@ -68,8 +77,11 @@ func (s *EventService) GetNearbyEvents(ctx context.Context, filter domain.GeoFil
 
 func (s *EventService) GetEventByID(ctx context.Context, eventID uuid.UUID, userID *uuid.UUID) (*dto.EventDetailResponse, error) {
 	row, err := s.storage.Queries.GetEventByID(ctx, pgtype.UUID{Bytes: eventID, Valid: true})
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrEventNotFound
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	isParticipant := false
@@ -84,8 +96,16 @@ func (s *EventService) GetEventByID(ctx context.Context, eventID uuid.UUID, user
 	}
 
 	var latitude, longitude *float64
+	address := ""
 	if row.HasCoordinates {
 		latitude, longitude = &row.LocLat, &row.LocLng
+		if !isParticipant {
+			lat, lng := approximate(row.LocLat), approximate(row.LocLng)
+			latitude, longitude = &lat, &lng
+		}
+	}
+	if isParticipant {
+		address = row.LocAddress
 	}
 
 	return &dto.EventDetailResponse{
@@ -99,32 +119,47 @@ func (s *EventService) GetEventByID(ctx context.Context, eventID uuid.UUID, user
 		CurrentMembers:  int(row.CurrentMembers),
 		IsParticipant:   isParticipant,
 		LocationName:    row.LocName,
-		Address:         row.LocAddress,
+		Address:         address,
 		Latitude:        latitude,
 		Longitude:       longitude,
 		ExternalURL:     pgTextToPtr(row.ExternalUrl),
+		Category:        category(row.Tags),
+		Tags:            row.Tags,
 	}, nil
 }
 
 func (s *EventService) JoinEvent(ctx context.Context, eventID, userID uuid.UUID) error {
-	row, err := s.storage.Queries.GetEventByID(ctx, pgtype.UUID{Bytes: eventID, Valid: true})
-	if err != nil {
-		return domain.ErrEventNotFound
-	}
-
-	if row.Status != "active" {
-		return domain.ErrEventCancelled
-	}
-
-	if row.MaxParticipants.Valid && int(row.CurrentMembers) >= int(row.MaxParticipants.Int32) {
-		return domain.ErrEventFull
-	}
-
-	err = s.storage.Queries.UpsertParticipant(ctx, db.UpsertParticipantParams{
-		EventID: pgtype.UUID{Bytes: eventID, Valid: true},
-		UserID:  pgtype.UUID{Bytes: userID, Valid: true},
+	event := pgtype.UUID{Bytes: eventID, Valid: true}
+	user := pgtype.UUID{Bytes: userID, Valid: true}
+	return s.storage.InTransaction(ctx, func(q *db.Queries) error {
+		if _, err := q.LockEvent(ctx, event); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return domain.ErrEventNotFound
+			}
+			return err
+		}
+		status, err := q.GetParticipantStatus(ctx, db.GetParticipantStatusParams{EventID: event, UserID: user})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if status == "joined" {
+			return nil
+		}
+		if status == "kicked" {
+			return domain.ErrNotParticipant
+		}
+		row, err := q.GetEventByID(ctx, event)
+		if err != nil {
+			return err
+		}
+		if row.Status != "active" || (row.EndsAt.Valid && !row.EndsAt.Time.After(time.Now())) {
+			return domain.ErrEventCancelled
+		}
+		if row.MaxParticipants.Valid && row.CurrentMembers >= row.MaxParticipants.Int32 {
+			return domain.ErrEventFull
+		}
+		return q.UpsertParticipant(ctx, db.UpsertParticipantParams{EventID: event, UserID: user})
 	})
-	return err
 }
 
 func (s *EventService) LeaveEvent(ctx context.Context, eventID, userID uuid.UUID) error {
@@ -160,6 +195,7 @@ func (s *EventService) GetMyEvents(ctx context.Context, userID uuid.UUID, limit,
 		}
 
 		items = append(items, dto.GeoEventItemResponse{
+			Status:          r.Status,
 			ID:              uuid.UUID(r.ID.Bytes),
 			Title:           r.Title,
 			Description:     pgTextToPtr(r.Description),
@@ -171,6 +207,8 @@ func (s *EventService) GetMyEvents(ctx context.Context, userID uuid.UUID, limit,
 			Address:         r.LocAddress,
 			Latitude:        lat,
 			Longitude:       lng,
+			Tags:            r.Tags,
+			Category:        category(r.Tags),
 		})
 	}
 
@@ -193,18 +231,46 @@ func (s *EventService) CreatePing(ctx context.Context, eventID, authorID uuid.UU
 	// TODO возможность делать разное
 	expiresAt := time.Now().Add(30 * time.Minute)
 
-	p, err := s.storage.Queries.CreatePing(ctx, db.CreatePingParams{
+	event, err := s.storage.Queries.GetEventByID(ctx, pgtype.UUID{Bytes: eventID, Valid: true})
+	if err != nil {
+		return nil, err
+	}
+	var recipients []uuid.UUID
+	if s.nearbyRecipients != nil && event.HasCoordinates {
+		recipients, err = s.nearbyRecipients(ctx, event.LocLat, event.LocLng, req.RadiusMeters)
+		if err != nil {
+			return nil, err
+		}
+	}
+	p, err := s.storage.StorePing(ctx, db.CreatePingParams{
 		EventID:      pgtype.UUID{Bytes: eventID, Valid: true},
 		AuthorID:     pgtype.UUID{Bytes: authorID, Valid: true},
 		Message:      req.Message,
 		RadiusMeters: int32(req.RadiusMeters),
 		ExpiresAt:    pgtype.Timestamptz{Time: expiresAt, Valid: true},
+	}, func(ping db.EventsPing) ([]storage.Notification, error) {
+		notifications := make([]storage.Notification, 0, len(recipients))
+		for _, user := range recipients {
+			if user == authorID {
+				continue
+			}
+			id := uuid.New()
+			payload, err := json.Marshal(map[string]any{
+				"schema_version": 1, "request_id": id, "recipient_user_id": user,
+				"source": "events", "type": "nearby_ping", "occurred_at": ping.CreatedAt.Time,
+				"title": "Пинг рядом", "body": req.Message,
+				"payload": map[string]uuid.UUID{"event_id": eventID, "ping_id": uuid.UUID(ping.ID.Bytes)},
+			})
+			if err != nil {
+				return nil, err
+			}
+			notifications = append(notifications, storage.Notification{ID: id, Recipient: user, Payload: payload})
+		}
+		return notifications, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-
-	// TODO: Добавить пуши как подключу панду
 
 	return &dto.PingResponse{
 		ID:           uuid.UUID(p.ID.Bytes),
@@ -263,8 +329,8 @@ func (s *EventService) GetNearbyPings(ctx context.Context, lat, lng float64, lim
 
 	result := make([]dto.PingResponse, 0, len(rows))
 	for _, r := range rows {
-		latVal := r.Lat
-		lngVal := r.Lng
+		latVal := approximate(r.Lat)
+		lngVal := approximate(r.Lng)
 
 		result = append(result, dto.PingResponse{
 			ID:             uuid.UUID(r.ID.Bytes),
@@ -289,11 +355,27 @@ func (s *EventService) CheckAccess(ctx context.Context, eventID, userID uuid.UUI
 		EventID: pgtype.UUID{Bytes: eventID, Valid: true},
 		UserID:  pgtype.UUID{Bytes: userID, Valid: true},
 	})
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
+	}
+	if err != nil {
+		return false, err
 	}
 
 	return status == "joined", nil
+}
+
+func approximate(value float64) float64 {
+	return math.Round(value*1000) / 1000
+}
+
+func category(tags []string) string {
+	for _, tag := range tags {
+		if name, ok := strings.CutPrefix(tag, "category:"); ok && name != "" {
+			return name
+		}
+	}
+	return "Без категории"
 }
 
 func pgTextToPtr(t pgtype.Text) *string {

@@ -12,6 +12,7 @@ type ErrorResponse struct {
 
 // GeoEventItemResponse — элемент гео-выдачи и списка «Мои встречи»
 type GeoEventItemResponse struct {
+	Status          string     `json:"status"`
 	ID              uuid.UUID  `json:"id"`
 	Title           string     `json:"title"`
 	Description     *string    `json:"description,omitempty"`
@@ -24,7 +25,8 @@ type GeoEventItemResponse struct {
 	Address         string     `json:"address"`
 	Latitude        *float64   `json:"latitude,omitempty"`
 	Longitude       *float64   `json:"longitude,omitempty"`
-	Tags            []int      `json:"tags,omitempty"`
+	Category        string     `json:"category"`
+	Tags            []string   `json:"tags,omitempty"`
 }
 
 // EventDetailResponse — детальная карточка встречи
@@ -43,7 +45,8 @@ type EventDetailResponse struct {
 	Latitude        *float64   `json:"latitude,omitempty"`
 	Longitude       *float64   `json:"longitude,omitempty"`
 	ExternalURL     *string    `json:"external_url,omitempty"`
-	Tags            []int      `json:"tags"`
+	Category        string     `json:"category"`
+	Tags            []string   `json:"tags"`
 }
 
 // ParticipantResponse — элемент списка участников встречи

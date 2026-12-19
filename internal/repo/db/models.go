@@ -62,6 +62,13 @@ type EventsLocation struct {
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 }
 
+type EventsNotificationOutbox struct {
+	RequestID   pgtype.UUID        `json:"request_id"`
+	RecipientID pgtype.UUID        `json:"recipient_id"`
+	Payload     []byte             `json:"payload"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+}
+
 type EventsPing struct {
 	ID           pgtype.UUID        `json:"id"`
 	EventID      pgtype.UUID        `json:"event_id"`

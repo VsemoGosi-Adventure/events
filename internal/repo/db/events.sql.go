@@ -49,7 +49,7 @@ func (q *Queries) CreatePing(ctx context.Context, arg CreatePingParams) (EventsP
 const getEventByID = `-- name: GetEventByID :one
 SELECT 
     e.id, e.location_id, e.title, e.description, e.starts_at, e.ends_at, e.max_participants, e.status, e.is_crawled, e.external_url, e.created_at, e.updated_at,
-    l.id AS loc_id, l.name AS loc_name, l.address AS loc_address, 
+    l.id AS loc_id, l.name AS loc_name, l.address AS loc_address, e.tags,
     COALESCE(ST_Y(l.coordinates::geometry), 0)::float8 AS loc_lat,
     COALESCE(ST_X(l.coordinates::geometry), 0)::float8 AS loc_lng,
     (l.coordinates IS NOT NULL)::boolean AS has_coordinates,
@@ -77,6 +77,7 @@ type GetEventByIDRow struct {
 	LocID           pgtype.UUID        `json:"loc_id"`
 	LocName         string             `json:"loc_name"`
 	LocAddress      string             `json:"loc_address"`
+	Tags            []string           `json:"tags"`
 	LocLat          float64            `json:"loc_lat"`
 	LocLng          float64            `json:"loc_lng"`
 	HasCoordinates  bool               `json:"has_coordinates"`
@@ -102,6 +103,7 @@ func (q *Queries) GetEventByID(ctx context.Context, eventID pgtype.UUID) (GetEve
 		&i.LocID,
 		&i.LocName,
 		&i.LocAddress,
+		&i.Tags,
 		&i.LocLat,
 		&i.LocLng,
 		&i.HasCoordinates,
@@ -113,7 +115,7 @@ func (q *Queries) GetEventByID(ctx context.Context, eventID pgtype.UUID) (GetEve
 const getMyEvents = `-- name: GetMyEvents :many
 SELECT 
     e.id, e.location_id, e.title, e.description, e.starts_at, e.ends_at, e.max_participants, e.status, e.is_crawled, e.external_url, e.created_at, e.updated_at,
-    l.id AS loc_id, l.name AS loc_name, l.address AS loc_address, 
+    l.id AS loc_id, l.name AS loc_name, l.address AS loc_address, e.tags,
     COALESCE(ST_Y(l.coordinates::geometry), 0)::float8 AS loc_lat,
     COALESCE(ST_X(l.coordinates::geometry), 0)::float8 AS loc_lng,
     (l.coordinates IS NOT NULL)::boolean AS has_coordinates,
@@ -124,7 +126,6 @@ JOIN events.locations l ON e.location_id = l.id
 LEFT JOIN events.event_participants ep_all ON e.id = ep_all.event_id AND ep_all.status = 'joined'
 WHERE ep.user_id = $1::uuid 
   AND ep.status = 'joined'
-  AND e.status = 'active'
 GROUP BY e.id, l.id
 ORDER BY e.starts_at ASC
 LIMIT $3::int OFFSET $2::int
@@ -152,6 +153,7 @@ type GetMyEventsRow struct {
 	LocID           pgtype.UUID        `json:"loc_id"`
 	LocName         string             `json:"loc_name"`
 	LocAddress      string             `json:"loc_address"`
+	Tags            []string           `json:"tags"`
 	LocLat          float64            `json:"loc_lat"`
 	LocLng          float64            `json:"loc_lng"`
 	HasCoordinates  bool               `json:"has_coordinates"`
@@ -183,6 +185,7 @@ func (q *Queries) GetMyEvents(ctx context.Context, arg GetMyEventsParams) ([]Get
 			&i.LocID,
 			&i.LocName,
 			&i.LocAddress,
+			&i.Tags,
 			&i.LocLat,
 			&i.LocLng,
 			&i.HasCoordinates,
@@ -201,7 +204,7 @@ func (q *Queries) GetMyEvents(ctx context.Context, arg GetMyEventsParams) ([]Get
 const getNearbyEvents = `-- name: GetNearbyEvents :many
 SELECT 
     e.id, e.location_id, e.title, e.description, e.starts_at, e.ends_at, e.max_participants, e.status, e.is_crawled, e.external_url, e.created_at, e.updated_at,
-    l.id AS loc_id, l.name AS loc_name, l.address AS loc_address, 
+    l.id AS loc_id, l.name AS loc_name, l.address AS loc_address, e.tags,
     ST_Y(l.coordinates::geometry)::float8 AS loc_lat,
     ST_X(l.coordinates::geometry)::float8 AS loc_lng,
     ST_Distance(l.coordinates, ST_MakePoint($1::float8, $2::float8)::geography)::float8 AS distance_meters,
@@ -241,6 +244,7 @@ type GetNearbyEventsRow struct {
 	LocID           pgtype.UUID        `json:"loc_id"`
 	LocName         string             `json:"loc_name"`
 	LocAddress      string             `json:"loc_address"`
+	Tags            []string           `json:"tags"`
 	LocLat          float64            `json:"loc_lat"`
 	LocLng          float64            `json:"loc_lng"`
 	DistanceMeters  float64            `json:"distance_meters"`
@@ -278,6 +282,7 @@ func (q *Queries) GetNearbyEvents(ctx context.Context, arg GetNearbyEventsParams
 			&i.LocID,
 			&i.LocName,
 			&i.LocAddress,
+			&i.Tags,
 			&i.LocLat,
 			&i.LocLng,
 			&i.DistanceMeters,
@@ -431,6 +436,17 @@ func (q *Queries) ListEventParticipants(ctx context.Context, eventID pgtype.UUID
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockEvent = `-- name: LockEvent :one
+SELECT id FROM events.events WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockEvent(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, lockEvent, id)
+	var id_2 pgtype.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
 }
 
 const upsertParticipant = `-- name: UpsertParticipant :exec

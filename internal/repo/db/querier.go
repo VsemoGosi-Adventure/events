@@ -19,6 +19,7 @@ type Querier interface {
 	GetParticipantStatus(ctx context.Context, arg GetParticipantStatusParams) (string, error)
 	LeaveParticipant(ctx context.Context, arg LeaveParticipantParams) error
 	ListEventParticipants(ctx context.Context, eventID pgtype.UUID) ([]EventsEventParticipant, error)
+	LockEvent(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error)
 	UpsertParticipant(ctx context.Context, arg UpsertParticipantParams) error
 }
 

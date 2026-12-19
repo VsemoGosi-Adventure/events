@@ -22,8 +22,10 @@ type ConsumerConfig struct {
 }
 
 type Config struct {
-	PostgresConfig PostgresConfig
-	ConsumerConfig ConsumerConfig
+	PostgresConfig    PostgresConfig
+	ConsumerConfig    ConsumerConfig
+	NotificationTopic string `env:"NOTIFICATION_TOPIC"`
+	PersonalURL       string `env:"PERSONAL_URL" envDefault:"http://personal:8080"`
 }
 
 func NewConfig() (*Config, error) {
