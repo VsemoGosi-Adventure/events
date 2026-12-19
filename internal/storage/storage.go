@@ -19,8 +19,13 @@ func (s *Storage) InTransaction(ctx context.Context, run func(*db.Queries) error
 }
 
 type Storage struct {
-	pool    *pgxpool.Pool
-	Queries *db.Queries
+	pool             *pgxpool.Pool
+	Queries          *db.Queries
+	notifyNewTimepad bool
+}
+
+func (s *Storage) EnableNewTimepadNotifications() {
+	s.notifyNewTimepad = true
 }
 
 func NewStorage(pool *pgxpool.Pool) *Storage {

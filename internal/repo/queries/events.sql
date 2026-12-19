@@ -5,15 +5,27 @@ SELECT
     ST_Y(l.coordinates::geometry)::float8 AS loc_lat,
     ST_X(l.coordinates::geometry)::float8 AS loc_lng,
     ST_Distance(l.coordinates, ST_MakePoint(@user_lng::float8, @user_lat::float8)::geography)::float8 AS distance_meters,
-    COALESCE(COUNT(DISTINCT ep.id) FILTER (WHERE ep.status = 'joined'), 0)::int AS current_members
+    COALESCE(COUNT(DISTINCT ep.id) FILTER (WHERE ep.status = 'joined'), 0)::int AS current_members,
+    cardinality(ARRAY(
+        SELECT unnest(e.tags) INTERSECT SELECT unnest(sqlc.arg(interest_tags)::text[])
+    ))::int AS interest_matches
 FROM events.events e
 JOIN events.locations l ON e.location_id = l.id
 LEFT JOIN events.event_participants ep ON e.id = ep.event_id AND ep.status = 'joined'
 WHERE e.status = 'active'
-  AND e.starts_at >= NOW() - INTERVAL '2 hours'
+  AND COALESCE(e.ends_at, e.starts_at + INTERVAL '12 hours') > NOW()
   AND ST_DWithin(l.coordinates, ST_MakePoint(@user_lng::float8, @user_lat::float8)::geography, @radius_meters::float8)
+  AND (cardinality(sqlc.arg(filter_interest_tags)::text[]) = 0 OR e.tags && sqlc.arg(filter_interest_tags)::text[])
+  AND (
+      cardinality(sqlc.arg(category_tags)::text[]) = 0
+      OR e.tags && sqlc.arg(category_tags)::text[]
+      OR (sqlc.arg(include_uncategorized)::boolean AND NOT EXISTS (
+          SELECT 1 FROM unnest(e.tags) AS tag WHERE tag LIKE 'category:%'
+      ))
+  )
 GROUP BY e.id, l.id
-ORDER BY distance_meters ASC
+ORDER BY CASE WHEN sqlc.arg(sort_by_time)::boolean THEN e.starts_at END ASC,
+    interest_matches DESC, distance_meters ASC, e.starts_at ASC, e.id ASC
 LIMIT @limit_val::int OFFSET @offset_val::int;
 
 
@@ -95,6 +107,30 @@ FROM events.pings p
 JOIN events.events e ON p.event_id = e.id
 JOIN events.locations l ON e.location_id = l.id
 WHERE p.expires_at > NOW()
+  AND e.status = 'active'
+  AND COALESCE(e.ends_at, e.starts_at + INTERVAL '12 hours') > NOW()
   AND ST_DWithin(l.coordinates, ST_MakePoint(@user_lng::float8, @user_lat::float8)::geography, p.radius_meters::float8)
 ORDER BY p.created_at DESC
 LIMIT @limit_val::int OFFSET @offset_val::int;
+
+-- name: FinishExpiredEvents :exec
+WITH expired AS (
+    SELECT id FROM events.events
+    WHERE status = 'active' AND COALESCE(ends_at, starts_at + INTERVAL '12 hours') <= NOW()
+    ORDER BY COALESCE(ends_at, starts_at + INTERVAL '12 hours'), id
+    LIMIT 250 FOR UPDATE SKIP LOCKED
+), finished AS (
+    UPDATE events.events e SET status = 'finished', updated_at = NOW()
+    FROM expired WHERE e.id = expired.id
+    RETURNING e.id
+)
+INSERT INTO events.finished_outbox (event_id)
+SELECT id FROM finished
+ON CONFLICT DO NOTHING;
+
+-- name: NextFinishedEvent :one
+SELECT event_id FROM events.finished_outbox
+ORDER BY queued_at, event_id LIMIT 1 FOR UPDATE SKIP LOCKED;
+
+-- name: AckFinishedEvent :exec
+DELETE FROM events.finished_outbox WHERE event_id = $1;

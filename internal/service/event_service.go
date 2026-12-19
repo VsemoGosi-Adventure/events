@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,10 +20,10 @@ import (
 
 type EventService struct {
 	storage          *storage.Storage
-	nearbyRecipients func(context.Context, float64, float64, int) ([]uuid.UUID, error)
+	nearbyRecipients RecipientLookup
 }
 
-func NewEventService(s *storage.Storage, recipients func(context.Context, float64, float64, int) ([]uuid.UUID, error)) *EventService {
+func NewEventService(s *storage.Storage, recipients RecipientLookup) *EventService {
 	return &EventService{storage: s, nearbyRecipients: recipients}
 }
 
@@ -40,12 +41,21 @@ func (s *EventService) GetNearbyEvents(ctx context.Context, filter domain.GeoFil
 		filter.Offset = 0
 	}
 
+	interestTags := make([]string, 0, len(filter.Interests))
+	if !filter.SortByTime {
+		interestTags = prefixedTags("interest:", filter.Interests)
+	}
 	rows, err := s.storage.Queries.GetNearbyEvents(ctx, db.GetNearbyEventsParams{
-		UserLng:      filter.UserLng,
-		UserLat:      filter.UserLat,
-		RadiusMeters: float64(filter.RadiusMeters),
-		LimitVal:     int32(filter.Limit),
-		OffsetVal:    int32(filter.Offset),
+		UserLng:              filter.UserLng,
+		UserLat:              filter.UserLat,
+		RadiusMeters:         float64(filter.RadiusMeters),
+		LimitVal:             int32(filter.Limit),
+		OffsetVal:            int32(filter.Offset),
+		CategoryTags:         prefixedTags("category:", filter.Categories),
+		InterestTags:         interestTags,
+		FilterInterestTags:   prefixedTags("interest:", filter.FilterInterests),
+		SortByTime:           filter.SortByTime,
+		IncludeUncategorized: slices.Contains(filter.Categories, "Без категории"),
 	})
 	if err != nil {
 		return nil, err
@@ -60,7 +70,7 @@ func (s *EventService) GetNearbyEvents(ctx context.Context, filter domain.GeoFil
 			Title:           r.Title,
 			Description:     pgTextToPtr(r.Description),
 			StartsAt:        r.StartsAt.Time,
-			EndsAt:          pgTimeToPtr(r.EndsAt),
+			EndsAt:          effectiveEnd(r.StartsAt.Time, r.EndsAt),
 			MaxParticipants: pgInt4ToPtr(r.MaxParticipants),
 			DistanceMeters:  int(r.DistanceMeters),
 			CurrentMembers:  int(r.CurrentMembers),
@@ -69,6 +79,7 @@ func (s *EventService) GetNearbyEvents(ctx context.Context, filter domain.GeoFil
 			Longitude:       &lng,
 			Tags:            r.Tags,
 			Category:        category(r.Tags),
+			InterestMatches: int(r.InterestMatches),
 		})
 	}
 
@@ -113,7 +124,7 @@ func (s *EventService) GetEventByID(ctx context.Context, eventID uuid.UUID, user
 		Title:           row.Title,
 		Description:     pgTextToPtr(row.Description),
 		StartsAt:        row.StartsAt.Time,
-		EndsAt:          pgTimeToPtr(row.EndsAt),
+		EndsAt:          effectiveEnd(row.StartsAt.Time, row.EndsAt),
 		Status:          row.Status,
 		MaxParticipants: pgInt4ToPtr(row.MaxParticipants),
 		CurrentMembers:  int(row.CurrentMembers),
@@ -152,7 +163,10 @@ func (s *EventService) JoinEvent(ctx context.Context, eventID, userID uuid.UUID)
 		if err != nil {
 			return err
 		}
-		if row.Status != "active" || (row.EndsAt.Valid && !row.EndsAt.Time.After(time.Now())) {
+		if row.Status == "finished" || !effectiveEnd(row.StartsAt.Time, row.EndsAt).After(time.Now()) {
+			return domain.ErrEventFinished
+		}
+		if row.Status != "active" {
 			return domain.ErrEventCancelled
 		}
 		if row.MaxParticipants.Valid && row.CurrentMembers >= row.MaxParticipants.Int32 {
@@ -200,7 +214,7 @@ func (s *EventService) GetMyEvents(ctx context.Context, userID uuid.UUID, limit,
 			Title:           r.Title,
 			Description:     pgTextToPtr(r.Description),
 			StartsAt:        r.StartsAt.Time,
-			EndsAt:          pgTimeToPtr(r.EndsAt),
+			EndsAt:          effectiveEnd(r.StartsAt.Time, r.EndsAt),
 			MaxParticipants: pgInt4ToPtr(r.MaxParticipants),
 			CurrentMembers:  int(r.CurrentMembers),
 			LocationName:    r.LocName,
@@ -228,16 +242,29 @@ func (s *EventService) CreatePing(ctx context.Context, eventID, authorID uuid.UU
 		return nil, domain.ErrInvalidRadius
 	}
 
-	// TODO возможность делать разное
-	expiresAt := time.Now().Add(30 * time.Minute)
-
 	event, err := s.storage.Queries.GetEventByID(ctx, pgtype.UUID{Bytes: eventID, Valid: true})
 	if err != nil {
 		return nil, err
 	}
+	now := time.Now()
+	end := effectiveEnd(event.StartsAt.Time, event.EndsAt)
+	if event.Status == "finished" || !end.After(now) {
+		return nil, domain.ErrEventFinished
+	}
+	if event.Status != "active" {
+		return nil, domain.ErrEventCancelled
+	}
+	if event.MaxParticipants.Valid && event.CurrentMembers >= event.MaxParticipants.Int32 {
+		return nil, domain.ErrEventFull
+	}
+	expiresAt := now.Add(30 * time.Minute)
+	if end.Before(expiresAt) {
+		expiresAt = *end
+	}
 	var recipients []uuid.UUID
-	if s.nearbyRecipients != nil && event.HasCoordinates {
-		recipients, err = s.nearbyRecipients(ctx, event.LocLat, event.LocLng, req.RadiusMeters)
+	interests := eventInterestSlugs(event.Tags)
+	if s.nearbyRecipients != nil && event.HasCoordinates && len(interests) > 0 {
+		recipients, err = s.nearbyRecipients(ctx, event.LocLat, event.LocLng, req.RadiusMeters, interests)
 		if err != nil {
 			return nil, err
 		}
@@ -369,6 +396,14 @@ func approximate(value float64) float64 {
 	return math.Round(value*1000) / 1000
 }
 
+func prefixedTags(prefix string, values []string) []string {
+	tags := make([]string, len(values))
+	for i, value := range values {
+		tags[i] = prefix + value
+	}
+	return tags
+}
+
 func category(tags []string) string {
 	for _, tag := range tags {
 		if name, ok := strings.CutPrefix(tag, "category:"); ok && name != "" {
@@ -385,11 +420,12 @@ func pgTextToPtr(t pgtype.Text) *string {
 	return &t.String
 }
 
-func pgTimeToPtr(t pgtype.Timestamptz) *time.Time {
-	if !t.Valid {
-		return nil
+func effectiveEnd(start time.Time, end pgtype.Timestamptz) *time.Time {
+	if end.Valid {
+		return &end.Time
 	}
-	return &t.Time
+	fallback := start.Add(12 * time.Hour)
+	return &fallback
 }
 
 func pgInt4ToPtr(t pgtype.Int4) *int {

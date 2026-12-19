@@ -27,6 +27,7 @@ type GeoEventItemResponse struct {
 	Longitude       *float64   `json:"longitude,omitempty"`
 	Category        string     `json:"category"`
 	Tags            []string   `json:"tags,omitempty"`
+	InterestMatches int        `json:"interest_matches,omitempty"`
 }
 
 // EventDetailResponse — детальная карточка встречи

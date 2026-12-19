@@ -75,6 +75,10 @@ func (h *EventHandler) RegisterRoutes(router *gin.Engine) {
 // @Param        radius   query     int     false  "Радиус в метрах (по умолчанию 3000)" default(3000)
 // @Param        limit    query     int     false  "Лимит выборки (по умолчанию 20)" default(20)
 // @Param        offset   query     int     false  "Смещение для пагинации (по умолчанию 0)" default(0)
+// @Param        category query    []string false "Категории мероприятий" collectionFormat(multi)
+// @Param        interest query    []string false "Ключи интересов для сортировки" collectionFormat(multi)
+// @Param        filter_interest query []string false "Отбор по любому из указанных интересов" collectionFormat(multi)
+// @Param        sort     query    string   false "Порядок: time или nearby"
 // @Success      200      {array}   dto.GeoEventItemResponse
 // @Failure      400      {object}  dto.ErrorResponse
 // @Failure      500      {object}  dto.ErrorResponse
@@ -88,13 +92,23 @@ func (h *EventHandler) GetNearby(c *gin.Context) {
 	radius, _ := strconv.Atoi(c.DefaultQuery("radius", "3000"))
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
 	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
+	categories, interests := c.QueryArray("category"), c.QueryArray("interest")
+	filterInterests := c.QueryArray("filter_interest")
+	if len(categories) > 24 || len(interests) > 24 || len(filterInterests) > 24 {
+		c.JSON(http.StatusBadRequest, dto.ErrorResponse{Error: "too many categories or interests"})
+		return
+	}
 
 	filter := domain.GeoFilter{
-		UserLat:      lat,
-		UserLng:      lng,
-		RadiusMeters: radius,
-		Limit:        limit,
-		Offset:       offset,
+		UserLat:         lat,
+		UserLng:         lng,
+		RadiusMeters:    radius,
+		Limit:           limit,
+		Offset:          offset,
+		Categories:      categories,
+		Interests:       interests,
+		FilterInterests: filterInterests,
+		SortByTime:      c.Query("sort") == "time",
 	}
 
 	items, err := h.service.GetNearbyEvents(c.Request.Context(), filter)

@@ -19,6 +19,7 @@ internal/config/.env
 *.out
 coverage.*
 profile.cov
+.go-cache/
 tmp*
 
 # Прочее

@@ -28,6 +28,7 @@ type CrawledEventMessage struct {
 	JoinPolicy       string      `json:"join_policy"`
 	Location         LocationDTO `json:"location"`
 	Tags             []string    `json:"tags"`
+	CategoryInputKey string      `json:"-"`
 }
 
 type LocationDTO struct {
@@ -124,6 +125,7 @@ func (c *Consumer) processMessage(ctx context.Context, payload []byte) error {
 	if err := event.validate(); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidMessage, err)
 	}
+	prepareTimepad(&event)
 	return c.store.UpsertCrawledEvent(ctx, event)
 }
 

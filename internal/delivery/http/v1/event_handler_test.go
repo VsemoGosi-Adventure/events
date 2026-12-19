@@ -4,8 +4,10 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
+	"github.com/VsemoGosi-Adventure/events/internal/domain"
 	"github.com/VsemoGosi-Adventure/events/internal/dto"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -14,6 +16,27 @@ import (
 type participantsService struct {
 	EventService
 	requester uuid.UUID
+	filter    domain.GeoFilter
+}
+
+func (s *participantsService) GetNearbyEvents(_ context.Context, filter domain.GeoFilter) ([]dto.GeoEventItemResponse, error) {
+	s.filter = filter
+	return []dto.GeoEventItemResponse{}, nil
+}
+
+func TestNearbyPassesInterestFilterSeparatelyFromRanking(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	service := &participantsService{}
+	NewEventHandler(service).RegisterRoutes(router)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet,
+		"/api/events/nearby?lat=55.76&lng=37.64&interest=music&filter_interest=cinema&filter_interest=quizzes&sort=time", nil))
+	if response.Code != http.StatusOK || !service.filter.SortByTime ||
+		!slices.Equal(service.filter.Interests, []string{"music"}) ||
+		!slices.Equal(service.filter.FilterInterests, []string{"cinema", "quizzes"}) {
+		t.Fatalf("status = %d, filter = %+v", response.Code, service.filter)
+	}
 }
 
 func (s *participantsService) GetParticipants(_ context.Context, _, requester uuid.UUID) ([]dto.ParticipantResponse, error) {
