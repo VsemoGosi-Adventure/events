@@ -329,8 +329,8 @@ func (s *EventService) GetNearbyPings(ctx context.Context, lat, lng float64, lim
 
 	result := make([]dto.PingResponse, 0, len(rows))
 	for _, r := range rows {
-		latVal := r.Lat
-		lngVal := r.Lng
+		latVal := approximate(r.Lat)
+		lngVal := approximate(r.Lng)
 
 		result = append(result, dto.PingResponse{
 			ID:             uuid.UUID(r.ID.Bytes),

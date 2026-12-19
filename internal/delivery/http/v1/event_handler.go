@@ -45,12 +45,12 @@ func (h *EventHandler) RegisterRoutes(router *gin.Engine) {
 	{
 		api.GET("/nearby", h.GetNearby)
 		api.GET("/:id", middleware.AuthOptional(), h.GetByID)
-		api.GET("/pings/nearby", h.GetNearbyPings)
 
 		protected := api.Group("")
 		protected.Use(middleware.AuthRequired())
 		{
 			protected.GET("/my", h.GetMyEvents)
+			protected.GET("/pings/nearby", h.GetNearbyPings)
 			protected.GET("/:id/participants", h.GetParticipants)
 			protected.POST("/:id/join", h.JoinEvent)
 			protected.POST("/:id/leave", h.LeaveEvent)
